@@ -1,0 +1,12 @@
+name: ete3_env
+channels:
+  - conda-forge
+  - bioconda
+  - defaults
+
+dependencies:
+  - python=3.10
+  - ete3
+  - matplotlib
+  - numpy
+  - pyqt=5   # safe dependency for ete3 rendering (even if Agg backend avoids GUI)

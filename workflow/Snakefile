@@ -1,8 +1,198 @@
-# Load configuration
-configfile: 'config/config.yaml'
+import os
 
+configfile: "config/config.yaml"
 
-# Rule all: define the final outputs of the workflow
+GENES = config["genes"]
+DATA = config["input_dir"]
+OUT = config["output_dir"]
+
+THREADS = config["phylogeny"]["threads"]
+
+############################################
+# FINAL TARGET
+############################################
+
 rule all:
     input:
-        # Define all final output files here
+        expand(f"{OUT}/trees/individual/{{gene}}.contree", gene=GENES),
+        f"{OUT}/trees/coalescent/species_tree.treefile",
+        f"{OUT}/trees/concatenated/concatenated.treefile",
+        f"{OUT}/tree_comparison/robinson_foulds_distances.txt",
+        f"{OUT}/visualizations/method_comparison.pdf"
+
+
+############################################
+# ALIGNMENT
+############################################
+
+rule mafft_align:
+    input:
+        f"{DATA}/{{gene}}.fasta"
+    output:
+        f"{OUT}/alignments/raw/{{gene}}.aln"
+    conda:
+        "envs/mafft.yaml"
+    shell:
+        """
+        mkdir -p {OUT}/alignments/raw
+        mafft --auto {input} > {output}
+        """
+
+
+############################################
+# TRIMMING
+############################################
+
+rule trimal:
+    input:
+        f"{OUT}/alignments/raw/{{gene}}.aln"
+    output:
+        f"{OUT}/alignments/trimmed/{{gene}}.trimmed.aln"
+    conda:
+        "envs/trimal.yaml"
+    shell:
+        """
+        mkdir -p {OUT}/alignments/trimmed
+        trimal -automated1 -in {input} -out {output}
+        """
+
+
+############################################
+# ALIGNMENT STATS
+############################################
+
+rule amas_stats:
+    input:
+        f"{OUT}/alignments/trimmed/{{gene}}.trimmed.aln"
+    output:
+        f"{OUT}/alignment_stats/{{gene}}_stats.txt"
+    conda:
+        "envs/amas.yaml"
+    shell:
+        """
+        mkdir -p {OUT}/alignment_stats
+        AMAS.py summary -i {input} -f fasta > {output}
+        """
+
+
+############################################
+# GENE TREE (IQ-TREE)
+############################################
+
+rule iqtree_gene:
+    input:
+        f"{OUT}/alignments/trimmed/{{gene}}.trimmed.aln"
+    output:
+        tree=f"{OUT}/trees/individual/{{gene}}.treefile",
+        contree=f"{OUT}/trees/individual/{{gene}}.contree",
+        log=f"{OUT}/trees/individual/{{gene}}.log"
+    conda:
+        "envs/iqtree.yaml"
+    threads: THREADS
+    shell:
+        """
+        mkdir -p {OUT}/trees/individual
+
+        iqtree -s {input} -m MFP -bb 1000 -nt {threads} -pre {OUT}/trees/individual/{wildcards.gene}.trimmed
+
+        mv {OUT}/trees/individual/{wildcards.gene}.trimmed.treefile {output.tree}
+        mv {OUT}/trees/individual/{wildcards.gene}.trimmed.contree {output.contree}
+        mv {OUT}/trees/individual/{wildcards.gene}.trimmed.log {output.log}
+        """
+
+############################################
+# CONCATENATION
+############################################
+
+rule concat_alignments:
+    input:
+        expand(f"{OUT}/alignments/trimmed/{{gene}}.trimmed.aln", gene=GENES)
+    output:
+        aln=f"{OUT}/concatenated/concatenated.aln",
+        partitions=f"{OUT}/concatenated/partition_info.txt"
+    conda:
+        "envs/amas.yaml"
+    shell:
+        """
+        mkdir -p {OUT}/concatenated
+        AMAS.py concat -i {input} -f fasta -d dna -u fasta \
+        -p {output.partitions} -t {output.aln}
+        """
+
+
+############################################
+# CONCAT TREE
+############################################
+
+rule iqtree_concat:
+    input:
+        f"{OUT}/concatenated/concatenated.aln"
+    output:
+        f"{OUT}/trees/concatenated/concatenated.treefile"
+    conda:
+        "envs/iqtree.yaml"
+    threads: THREADS
+    shell:
+        """
+        mkdir -p {OUT}/trees/concatenated
+
+        iqtree -s {input} -m MFP -bb 1000 -nt {threads}
+
+        cp {input}.treefile {output}
+        """
+
+
+############################################
+# ASTRAL
+############################################
+
+rule astral:
+    input:
+        expand(f"{OUT}/trees/individual/{{gene}}.treefile", gene=GENES)
+    output:
+        f"{OUT}/trees/coalescent/species_tree.treefile"
+    conda:
+        "envs/astral.yaml"
+    shell:
+        """
+        mkdir -p {OUT}/trees/coalescent
+
+        cat {input} > gene_trees.tre
+
+        JAR=$(find $CONDA_PREFIX -name "astral*.jar" | head -n 1)
+
+        java -Xmx2G -jar $JAR -i gene_trees.tre -o {output}
+        """
+
+
+############################################
+# RF DISTANCE
+############################################
+
+rule rf_distance:
+    input:
+        coalescent=f"{OUT}/trees/coalescent/species_tree.treefile",
+        concat=f"{OUT}/trees/concatenated/concatenated.treefile"
+    output:
+        f"{OUT}/tree_comparison/robinson_foulds_distances.txt"
+    conda:
+        "envs/tree_analysis.yaml"
+    script:
+        "scripts/rf_distance.py"
+
+
+############################################
+# VISUALIZATION
+############################################
+
+rule visualize:
+    input:
+        rf=f"{OUT}/tree_comparison/robinson_foulds_distances.txt",
+        coalescent=f"{OUT}/trees/coalescent/species_tree.treefile",
+        concat=f"{OUT}/trees/concatenated/concatenated.treefile"
+    output:
+        f"{OUT}/visualizations/method_comparison.pdf"
+    conda:
+        "envs/tree_analysis.yaml"
+    script:
+        "scripts/plot_tree.py"
